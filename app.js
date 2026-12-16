@@ -304,7 +304,7 @@ async function startRecording() {
     if (sinceAsr >= SAMPLE_RATE * 5) { sinceAsr = 0; queueAsr(false); }
   };
   source.connect(node);
-  stream.getAudioTracks()[0].addEventListener("ended", () => stopRecording());
+  stream.getAudioTracks()[0].addEventListener("ended", () => { if (state.recording) $("btn-stop").click(); });
   state.recording = true;
   state.startedAt = new Date();
   // 初回は30秒時点で実行して早めにA/Bを分け、以降は60秒ごと
@@ -429,13 +429,33 @@ function exportMarkdown() {
 
 function setStatus(msg) { $("status").textContent = msg; }
 
+// ボタンの処理中表示: 押下直後にラベル変更＋無効化（連打防止）、完了/失敗で復元
+async function withBusy(id, busyLabel, fn) {
+  const btn = $(id);
+  if (btn.dataset.busy === "1") return;
+  const label = btn.textContent;
+  btn.dataset.busy = "1";
+  btn.classList.add("busy");
+  btn.disabled = true;
+  btn.textContent = busyLabel;
+  try {
+    return await fn();
+  } finally {
+    btn.dataset.busy = "";
+    btn.classList.remove("busy");
+    btn.textContent = label;
+    updateButtons();
+  }
+}
+
 function updateButtons() {
-  $("btn-start").disabled = state.recording;
-  $("btn-stop").disabled = !state.recording;
+  const busy = (id) => $(id).dataset.busy === "1";
+  $("btn-start").disabled = busy("btn-start") || state.recording;
+  $("btn-stop").disabled = busy("btn-stop") || !state.recording;
   const has = state.utterances.length > 0;
-  $("btn-formalize").disabled = !has;
-  $("btn-minutes").disabled = !has;
-  $("btn-export").disabled = !has;
+  $("btn-formalize").disabled = busy("btn-formalize") || !has;
+  $("btn-minutes").disabled = busy("btn-minutes") || !has;
+  $("btn-export").disabled = busy("btn-export") || !has;
   $("ready-state").textContent =
     `ASR: ${haasReady ? "準備完了" : "モデル取得中…"} / 話者分離: ${diarReady ? "準備完了" : "モデル取得中…"}`;
 }
@@ -463,11 +483,14 @@ async function handleFile(file) {
 }
 
 // ---------- 初期化 ----------
-$("btn-start").addEventListener("click", startRecording);
-$("btn-stop").addEventListener("click", stopRecording);
-$("btn-formalize").addEventListener("click", formalizeAll);
-$("btn-minutes").addEventListener("click", makeMinutes);
-$("btn-export").addEventListener("click", exportMarkdown);
+$("btn-start").addEventListener("click", () => withBusy("btn-start", "共有ピッカー表示中…", startRecording));
+$("btn-stop").addEventListener("click", () => withBusy("btn-stop", "処理中…", stopRecording));
+$("btn-formalize").addEventListener("click", () => withBusy("btn-formalize", "整形中…", formalizeAll));
+$("btn-minutes").addEventListener("click", () => withBusy("btn-minutes", "生成中…", makeMinutes));
+$("btn-export").addEventListener("click", () => withBusy("btn-export", "保存中…", async () => {
+  exportMarkdown();
+  await new Promise((r) => setTimeout(r, 600));
+}));
 $("file-input").addEventListener("change", (e) => {
   if (e.target.files[0]) handleFile(e.target.files[0]);
 });
