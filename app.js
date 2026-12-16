@@ -21,6 +21,7 @@ const state = {
   audioCacheTotal: -1,
   diarTimer: null,
   diarBusy: false,
+  diarPromise: null,
   startedAt: null,
   minutes: "",
 };
@@ -199,12 +200,21 @@ function queueAsr(final = false) {
 
 // ---------- 話者分離（蓄積音声全体に再実行してラベル更新） ----------
 async function runDiarization() {
-  if (state.diarBusy || state.totalSamples < SAMPLE_RATE * 5) return;
-  // ASR処理中は話者分離（CPU重い）を後回しにして字幕を優先する
-  if (state.recording && state.asrRunning) { setTimeout(runDiarization, 15000); return; }
+  if (state.totalSamples < SAMPLE_RATE * 5) return;
+  if (state.diarBusy) {
+    // 実行中なら終わるのを待って、最新の全音声でもう一度実行する
+    // （停止時の最終分離が実行中と重なって消えるのを防ぐ）
+    await state.diarPromise?.catch(() => {});
+    if (state.diarBusy) return;
+  }
   state.diarBusy = true;
+  // ASR処理中でも後回しにしない。以前はASR中だと15秒後に再試行していたが、
+  // ASR周期5秒と15秒再試行が位相ロックして永久に後回しになる場合があった。
+  // 分離は別Workerなので、多少競合しても両方進む方がよい。
+  state.diarPromise = (async () => {
   try {
     const audio = allAudio().slice(); // transferで切り離されるためコピー
+    log(`話者分離開始（対象${Math.round(audio.length / SAMPLE_RATE)}秒）`);
     const t0 = performance.now();
     const res = await diarize(audio);
     state.diarSegments = res.segments;
@@ -215,12 +225,14 @@ async function runDiarization() {
       u.speakerLabel = speakerLabel(u.speakerId, state.speakerOrder);
     }
     renderUtterances();
-    log(`話者分離: ${res.numSpeakers}人 / 処理${((performance.now() - t0) / 1000).toFixed(1)}秒（RTF ${res.rtf?.toFixed(2)}）`);
+    log(`話者分離完了: ${res.numSpeakers}人 / 処理${((performance.now() - t0) / 1000).toFixed(1)}秒（RTF ${res.rtf?.toFixed(2)}）`);
   } catch (err) {
     log(`話者分離失敗: ${err.message}`);
   } finally {
     state.diarBusy = false;
   }
+  })();
+  return state.diarPromise;
 }
 
 // ---------- 録音開始・停止 ----------
@@ -294,7 +306,14 @@ async function startRecording() {
   stream.getAudioTracks()[0].addEventListener("ended", () => stopRecording());
   state.recording = true;
   state.startedAt = new Date();
-  state.diarTimer = setInterval(runDiarization, 60000);
+  // 初回は30秒時点で実行して早めにA/Bを分け、以降は60秒ごと
+  const scheduleDiar = (delay) => {
+    state.diarTimer = setTimeout(async () => {
+      await runDiarization();
+      if (state.recording) scheduleDiar(60000);
+    }, delay);
+  };
+  scheduleDiar(30000);
   log("録音開始（Zoomタブ音声）");
   updateButtons();
 }
@@ -302,7 +321,7 @@ async function startRecording() {
 async function stopRecording() {
   if (!state.recording) return;
   state.recording = false;
-  clearInterval(state.diarTimer);
+  clearTimeout(state.diarTimer);
   state.stream?.getTracks().forEach((t) => t.stop());
   await state.audioCtx?.close().catch(() => {});
   log("録音停止。残りの文字起こしと最終話者分離を実行中…");
@@ -379,7 +398,7 @@ function renderUtterances() {
     div.className = "utt";
     const head = document.createElement("span");
     head.className = "utt-head";
-    head.textContent = `${u.speakerLabel} ${formatTime(u.startSec)}`;
+    head.textContent = u.speakerLabel;
     const body = document.createElement("span");
     body.textContent = u.displayText;
     div.append(head, body);
