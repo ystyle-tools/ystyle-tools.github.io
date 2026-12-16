@@ -46,7 +46,11 @@ export function vadSegments(samples, sampleRate = 16000, opts = {}) {
   const sorted = [...rms].sort((a, b) => a - b);
   const p10 = sorted[Math.floor(sorted.length * 0.10)] || 0;
   const p95 = sorted[Math.floor(sorted.length * 0.95)] || 0;
-  const threshold = Math.max(0.006, Math.min(p10 * 4, p95 * 0.12), p95 * 0.04);
+  // ほぼ無音（デジタル無音・微小ノイズのみ）は発話なし。
+  // それ以外は音量に依存しない相対閾値にする。以前は絶対下限0.006があり、
+  // PC音量を下げると発話RMSが下限を下回って単語単位に細切れになった。
+  if (p95 < 0.0008) return [];
+  const threshold = Math.max(Math.min(p10 * 4, p95 * 0.12), p95 * 0.04);
 
   const segments = [];
   let segStart = -1; // frame index
@@ -79,7 +83,26 @@ export function vadSegments(samples, sampleRate = 16000, opts = {}) {
   }
   // 末尾区間: 直近に無音が続いていれば確定、発話中なら未確定（保留対象）
   if (segStart >= 0) flush(lastSpeech + 1, silenceRun >= minSilenceFrames);
-  return segments;
+  // 短区間マージ: 間隔が短い区間同士、または1秒未満の断片は隣とつなぐ
+  // （短い断片をASRに渡すと単語しか返らないため）。上限8秒は超えない。
+  const merged = [];
+  for (const seg of segments) {
+    const prev = merged[merged.length - 1];
+    if (prev) {
+      const gap = seg.start - prev.end;
+      const prevLen = prev.end - prev.start;
+      const segLen = seg.end - seg.start;
+      const close = gap <= sampleRate * 0.7;
+      const fragment = (prevLen < sampleRate || segLen < sampleRate) && gap <= sampleRate * 1.2;
+      if ((close || fragment) && seg.end - prev.start <= maxChunkSamples) {
+        prev.end = seg.end;
+        prev.closed = seg.closed;
+        continue;
+      }
+    }
+    merged.push({ ...seg });
+  }
+  return merged;
 }
 
 // ---- 話者ラベル割当 ----

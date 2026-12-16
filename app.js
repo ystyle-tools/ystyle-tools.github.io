@@ -149,7 +149,8 @@ async function transcribeSegment(audio, startSec, endSec) {
     let peak = 0;
     for (let i = 0; i < audio.length; i++) { const a = Math.abs(audio[i]); if (a > peak) peak = a; }
     if (peak > 0 && peak < 0.9) {
-      const gain = Math.min(0.9 / peak, 8);
+      // PC音量を下げた場合に備え増幅上限は64倍（1/100程度まで持ち上げられる）
+      const gain = Math.min(0.9 / peak, 64);
       if (gain > 1.2) for (let i = 0; i < audio.length; i++) audio[i] *= gain;
     }
     const t0 = performance.now();
