@@ -502,6 +502,76 @@ for (const id of ["llm-base", "llm-key", "llm-model"]) {
   $(id).addEventListener("change", () => localStorage.setItem(`transcription-app:${id}`, $(id).value));
 }
 
+// ---------- 設定リンク（別PCへ設定を持ち運ぶ） ----------
+// ベースURL・モデル・APIキーをURLフラグメント（#llm=...）に埋め込む。
+// フラグメントはサーバーへ送信されない。取り込み後は即座にURLから除去する。
+function encodeSettingsFragment(settings) {
+  const bytes = new TextEncoder().encode(JSON.stringify(settings));
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function decodeSettingsFragment(encoded) {
+  const b64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+function importSettingsFromFragment() {
+  const match = location.hash.match(/^#llm=([A-Za-z0-9_-]+)$/);
+  if (!match) return;
+  // キーをアドレスバー・履歴に残さないよう、成否によらず先に除去する
+  history.replaceState(null, "", location.pathname + location.search);
+  try {
+    const s = decodeSettingsFragment(match[1]);
+    const fields = { "llm-base": s.base, "llm-model": s.model, "llm-key": s.key };
+    let imported = 0;
+    for (const [id, value] of Object.entries(fields)) {
+      if (typeof value === "string" && value) {
+        $(id).value = value;
+        localStorage.setItem(`transcription-app:${id}`, value);
+        imported++;
+      }
+    }
+    if (imported > 0) {
+      log("設定リンクからLLM設定を取り込みました（このブラウザに保存済み）");
+      setStatus("LLM設定を取り込みました。整形・議事録が使えます。");
+    } else {
+      log("設定リンクに取り込める設定がありませんでした");
+    }
+  } catch {
+    log("設定リンクの読み取りに失敗しました。リンクをコピーし直してください");
+  }
+}
+
+async function copySettingsLink() {
+  const { baseUrl, apiKey, model } = llmSettings();
+  if (!apiKey) {
+    log("APIキーが未入力のため、設定リンクを作成できません。先にAPIキーを入力してください");
+    setStatus("先にAPIキーを入力してください。");
+    return;
+  }
+  const url = `${location.origin}${location.pathname}#llm=${encodeSettingsFragment({ base: baseUrl, model, key: apiKey })}`;
+  try {
+    await navigator.clipboard.writeText(url);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = url;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  log("設定リンクをコピーしました（APIキーを含むため、自分宛て以外に送らないでください）");
+  setStatus("設定リンクをコピーしました。自分宛てに送って、別PCで開いてください。");
+  await new Promise((r) => setTimeout(r, 600));
+}
+
+$("btn-copy-link").addEventListener("click", () => withBusy("btn-copy-link", "コピー中…", copySettingsLink));
+importSettingsFromFragment();
+
 log("モデルを読み込んでいます（初回は合計約200MBのダウンロードがあります）");
 haasWorker.postMessage({ type: "load", device: "auto" });
 diarWorker.postMessage({ type: "load" });
