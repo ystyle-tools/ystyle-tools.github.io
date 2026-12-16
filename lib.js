@@ -37,11 +37,13 @@ export function vadSegments(samples, sampleRate = 16000, opts = {}) {
     for (let j = 0; j < frame; j++) { const v = samples[base + j]; sum += v * v; }
     rms[i] = Math.sqrt(sum / frame);
   }
-  // 適応閾値: 中央値（ノイズ床）と最大値から決める
+  // 適応閾値: ノイズ床（低パーセンタイル）と発話レベル（p95）から決める。
+  // 中央値は連続発話の短い窓では発話そのものになるため使わない
+  // （median*3だと閾値が跳ね上がり、発話が単語単位に細切れになる）。
   const sorted = [...rms].sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)] || 0;
+  const p10 = sorted[Math.floor(sorted.length * 0.10)] || 0;
   const p95 = sorted[Math.floor(sorted.length * 0.95)] || 0;
-  const threshold = Math.max(0.008, median * 3, p95 * 0.08);
+  const threshold = Math.max(0.006, Math.min(p10 * 4, p95 * 0.12), p95 * 0.04);
 
   const segments = [];
   let segStart = -1; // frame index

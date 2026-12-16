@@ -116,9 +116,13 @@ async function processNewAudio(final = false) {
     }
     return;
   }
+  // segのオフセットはtail先頭（base）基準。ループ内でprocessedSamplesを
+  // 更新しながら加算すると二重計上になり、処理位置が実時間より先へ飛んで
+  // 音声を大量に飛ばしてしまうため、baseを固定する。
+  const base = state.processedSamples;
   for (const seg of usable) {
-    const startSample = state.processedSamples + seg.start;
-    const endSample = state.processedSamples + seg.end;
+    const startSample = base + seg.start;
+    const endSample = base + seg.end;
     const slice = audio.slice(startSample, endSample);
     await transcribeSegment(slice, startSample / SAMPLE_RATE, endSample / SAMPLE_RATE);
     state.processedSamples = endSample;
@@ -128,6 +132,13 @@ async function processNewAudio(final = false) {
 
 async function transcribeSegment(audio, startSec, endSec) {
   try {
+    // 音量正規化: 小さい音声（YouTube/Zoomのタブ音声等）はピーク0.9まで持ち上げる
+    let peak = 0;
+    for (let i = 0; i < audio.length; i++) { const a = Math.abs(audio[i]); if (a > peak) peak = a; }
+    if (peak > 0 && peak < 0.9) {
+      const gain = Math.min(0.9 / peak, 8);
+      if (gain > 1.2) for (let i = 0; i < audio.length; i++) audio[i] *= gain;
+    }
     const text = (await haasTranscribe(audio)).trim();
     if (!text) return;
     const u = {
@@ -221,8 +232,20 @@ async function startRecording() {
   await state.audioCtx.audioWorklet.addModule(url);
   const node = new AudioWorkletNode(state.audioCtx, "capture");
   let sinceAsr = 0;
+  const ctxRate = state.audioCtx.sampleRate;
+  if (ctxRate !== SAMPLE_RATE) log(`AudioContextは${ctxRate}Hzで動作中。16kHzへリサンプルします`);
   node.port.onmessage = (e) => {
-    const chunk = e.data;
+    let chunk = e.data;
+    if (ctxRate !== SAMPLE_RATE) {
+      // 線形補間リサンプル（AudioContextが16kHz指定を受け付けなかった場合の防御）
+      const ratio = ctxRate / SAMPLE_RATE;
+      const out = new Float32Array(Math.floor(chunk.length / ratio));
+      for (let i = 0; i < out.length; i++) {
+        const pos = i * ratio, i0 = Math.floor(pos), frac = pos - i0;
+        out[i] = chunk[i0] * (1 - frac) + (chunk[i0 + 1] ?? chunk[i0]) * frac;
+      }
+      chunk = out;
+    }
     state.chunks.push(chunk);
     state.totalSamples += chunk.length;
     sinceAsr += chunk.length;
