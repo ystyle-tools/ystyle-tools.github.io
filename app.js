@@ -1,4 +1,4 @@
-import { removeFillers, vadSegments, assignSpeaker, speakerLabel, formatTime, buildMarkdown } from "./lib.js";
+import { removeFillers, vadSegments, assignSpeaker, provisionalSpeaker, speakerLabel, formatTime, buildMarkdown } from "./lib.js";
 
 const SAMPLE_RATE = 16000;
 const $ = (id) => document.getElementById(id);
@@ -14,6 +14,11 @@ const state = {
   diarSegments: [],
   speakerOrder: new Map(),
   asrQueue: Promise.resolve(),
+  asrRunning: false,
+  asrRerun: false,
+  asrFinalPending: false,
+  audioCache: null,
+  audioCacheTotal: -1,
   diarTimer: null,
   diarBusy: false,
   startedAt: null,
@@ -94,9 +99,14 @@ function diarize(audio) {
 
 // ---------- 音声バッファ ----------
 function allAudio() {
+  // chunksは追記のみ。総サンプル数が同じ間は結合済みバッファを再利用する
+  // （長時間会議で毎周期コピーし直すとメインスレッドを圧迫するため）
+  if (state.audioCache && state.audioCacheTotal === state.totalSamples) return state.audioCache;
   const out = new Float32Array(state.totalSamples);
   let off = 0;
   for (const c of state.chunks) { out.set(c, off); off += c.length; }
+  state.audioCache = out;
+  state.audioCacheTotal = state.totalSamples;
   return out;
 }
 
@@ -106,7 +116,9 @@ async function processNewAudio(final = false) {
   const tail = audio.subarray(state.processedSamples);
   // 末尾の発話が続いている可能性があるため、final以外は最後の区間を保留する
   const segs = vadSegments(tail, SAMPLE_RATE);
-  const usable = final ? segs : segs.slice(0, -1);
+  // 確定した区間（無音で閉じた／強制分割）だけ処理し、発話中の末尾区間は保留。
+  // 以前は最後の区間を常に保留していたため、確定済みでも次区間が来るまで出なかった。
+  const usable = final ? segs : segs.filter((s) => s.closed);
   if (usable.length === 0) {
     if (final && tail.length > SAMPLE_RATE * 0.4) {
       // VADで拾えなかった残りをそのまま処理
@@ -139,13 +151,20 @@ async function transcribeSegment(audio, startSec, endSec) {
       const gain = Math.min(0.9 / peak, 8);
       if (gain > 1.2) for (let i = 0; i < audio.length; i++) audio[i] *= gain;
     }
+    const t0 = performance.now();
     const text = (await haasTranscribe(audio)).trim();
-    if (!text) return;
+    const ms = Math.round(performance.now() - t0);
+    const lenSec = (endSec - startSec).toFixed(1);
+    if (!text) {
+      log(`ASR空振り ${formatTime(startSec)} 区間${lenSec}秒 処理${ms}ms（この区間は字幕なし）`);
+      return;
+    }
+    log(`ASR ${formatTime(startSec)} 区間${lenSec}秒 処理${ms}ms ${text.length}文字`);
     const u = {
       startSec, endSec,
       rawText: text,
       displayText: removeFillers(text),
-      speakerId: assignSpeaker(state.diarSegments, startSec, endSec),
+      speakerId: provisionalSpeaker(state.diarSegments, startSec, endSec),
       speakerLabel: "",
     };
     u.speakerLabel = speakerLabel(u.speakerId, state.speakerOrder);
@@ -157,23 +176,42 @@ async function transcribeSegment(audio, startSec, endSec) {
 }
 
 function queueAsr(final = false) {
-  state.asrQueue = state.asrQueue.then(() => processNewAudio(final)).catch((e) => log(`ASR処理エラー: ${e.message}`));
+  // 処理中に来た周期は積まずに「もう一周」フラグへ集約する（滞留防止）。
+  // processNewAudioは実行時点の未処理区間を全部見るため、集約しても欠落しない。
+  if (final) state.asrFinalPending = true;
+  if (state.asrRunning) { state.asrRerun = true; return state.asrQueue; }
+  state.asrRunning = true;
+  state.asrQueue = (async () => {
+    try {
+      do {
+        state.asrRerun = false;
+        const f = state.asrFinalPending; state.asrFinalPending = false;
+        await processNewAudio(f);
+      } while (state.asrRerun || state.asrFinalPending);
+    } catch (e) {
+      log(`ASR処理エラー: ${e.message}`);
+    } finally {
+      state.asrRunning = false;
+    }
+  })();
   return state.asrQueue;
 }
 
 // ---------- 話者分離（蓄積音声全体に再実行してラベル更新） ----------
 async function runDiarization() {
   if (state.diarBusy || state.totalSamples < SAMPLE_RATE * 5) return;
+  // ASR処理中は話者分離（CPU重い）を後回しにして字幕を優先する
+  if (state.recording && state.asrRunning) { setTimeout(runDiarization, 15000); return; }
   state.diarBusy = true;
   try {
-    const audio = allAudio();
+    const audio = allAudio().slice(); // transferで切り離されるためコピー
     const t0 = performance.now();
     const res = await diarize(audio);
     state.diarSegments = res.segments;
     // 話者ラベルの対応付けを最初から振り直す（出現順）
     state.speakerOrder = new Map();
     for (const u of state.utterances) {
-      u.speakerId = assignSpeaker(state.diarSegments, u.startSec, u.endSec);
+      u.speakerId = provisionalSpeaker(state.diarSegments, u.startSec, u.endSec);
       u.speakerLabel = speakerLabel(u.speakerId, state.speakerOrder);
     }
     renderUtterances();
@@ -250,7 +288,7 @@ async function startRecording() {
     state.totalSamples += chunk.length;
     sinceAsr += chunk.length;
     $("elapsed").textContent = formatTime(state.totalSamples / SAMPLE_RATE);
-    if (sinceAsr >= SAMPLE_RATE * 10) { sinceAsr = 0; queueAsr(false); }
+    if (sinceAsr >= SAMPLE_RATE * 5) { sinceAsr = 0; queueAsr(false); }
   };
   source.connect(node);
   stream.getAudioTracks()[0].addEventListener("ended", () => stopRecording());
@@ -390,6 +428,7 @@ async function handleFile(file) {
   const decoded = await ctx.decodeAudioData(buf);
   const audio = decoded.getChannelData(0).slice();
   state.chunks = [audio];
+  state.audioCache = null; state.audioCacheTotal = -1;
   state.totalSamples = audio.length;
   state.processedSamples = 0;
   state.utterances = [];

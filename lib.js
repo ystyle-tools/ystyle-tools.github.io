@@ -19,13 +19,16 @@ export function removeFillers(text) {
 }
 
 // ---- VADチャンク分割（エネルギー方式） ----
-// 16kHz mono Float32Array を受け取り、発話区間 [{start,end}]（サンプル単位）を返す。
+// 16kHz mono Float32Array を受け取り、発話区間 [{start,end,closed}]（サンプル単位）を返す。
 // 無音が minSilenceSec 続いたら区切る。maxChunkSec を超えたら強制分割。
+// closed=false は末尾で発話が続いている可能性がある区間（呼び出し側で保留する）。
+// maxChunkSec は短め（既定8秒）: 長いセグメントはASRが空振り/断片化したときの
+// 欠落が大きく、処理時間も伸びるため。連続発話でも細かく確定させる。
 export function vadSegments(samples, sampleRate = 16000, opts = {}) {
   const frameSec = opts.frameSec ?? 0.03;
   const frame = Math.floor(sampleRate * frameSec);
-  const minSilenceFrames = Math.ceil((opts.minSilenceSec ?? 0.8) / frameSec);
-  const maxChunkSamples = Math.floor(sampleRate * (opts.maxChunkSec ?? 25));
+  const minSilenceFrames = Math.ceil((opts.minSilenceSec ?? 0.5) / frameSec);
+  const maxChunkSamples = Math.floor(sampleRate * (opts.maxChunkSec ?? 8));
   const minChunkSamples = Math.floor(sampleRate * (opts.minChunkSec ?? 0.4));
   const padSamples = Math.floor(sampleRate * (opts.padSec ?? 0.2));
 
@@ -49,11 +52,11 @@ export function vadSegments(samples, sampleRate = 16000, opts = {}) {
   let segStart = -1; // frame index
   let silenceRun = 0;
   let lastSpeech = -1;
-  const flush = (endFrame) => {
+  const flush = (endFrame, closed = true) => {
     if (segStart < 0) return;
     const start = Math.max(0, segStart * frame - padSamples);
     const end = Math.min(samples.length, endFrame * frame + padSamples);
-    if (end - start >= minChunkSamples) segments.push({ start, end });
+    if (end - start >= minChunkSamples) segments.push({ start, end, closed });
     segStart = -1; silenceRun = 0;
   };
   for (let i = 0; i < nFrames; i++) {
@@ -62,15 +65,20 @@ export function vadSegments(samples, sampleRate = 16000, opts = {}) {
       if (segStart < 0) segStart = i;
       lastSpeech = i; silenceRun = 0;
       if ((i - segStart) * frame >= maxChunkSamples) {
-        flush(i);
-        segStart = i; // 続きから新しい区間
+        // 強制分割は直近1.5秒で最も静かなフレームで切る（単語の途中を避ける）
+        const back = Math.min(i - segStart - 1, Math.ceil(1.5 / frameSec));
+        let split = i, minRms = Infinity;
+        for (let k = i - back; k <= i; k++) if (rms[k] < minRms) { minRms = rms[k]; split = k; }
+        flush(split);
+        segStart = split; // 続きから新しい区間
       }
     } else if (segStart >= 0) {
       silenceRun++;
       if (silenceRun >= minSilenceFrames) flush(lastSpeech + 1);
     }
   }
-  if (segStart >= 0) flush(lastSpeech + 1);
+  // 末尾区間: 直近に無音が続いていれば確定、発話中なら未確定（保留対象）
+  if (segStart >= 0) flush(lastSpeech + 1, silenceRun >= minSilenceFrames);
   return segments;
 }
 
@@ -88,9 +96,23 @@ export function assignSpeaker(diarSegments, startSec, endSec) {
   return best;
 }
 
-// SPEAKER_00 -> Aさん, SPEAKER_01 -> Bさん, ...
+// 暫定話者ID: 話者分離が未確定でも「？さん」にせずアルファベット表示にする。
+// 重なりがあればその話者、なければ直前の話者、それもなければ暫定Aさん。
+export function provisionalSpeaker(diarSegments, startSec, endSec) {
+  const hit = assignSpeaker(diarSegments, startSec, endSec);
+  if (hit) return hit;
+  let prev = null, prevEnd = -Infinity;
+  for (const s of diarSegments) {
+    if (s.end <= startSec && s.end > prevEnd) { prev = s.speaker; prevEnd = s.end; }
+  }
+  if (prev) return prev;
+  if (diarSegments.length) return diarSegments[0].speaker;
+  return "PROVISIONAL_A";
+}
+
+// SPEAKER_00 -> Aさん, SPEAKER_01 -> Bさん, ...（未確定でもAさんから振る）
 export function speakerLabel(speakerId, orderMap) {
-  if (!speakerId) return "？さん";
+  if (!speakerId) speakerId = "PROVISIONAL_A";
   if (!orderMap.has(speakerId)) orderMap.set(speakerId, orderMap.size);
   const idx = orderMap.get(speakerId);
   const letter = idx < 26 ? String.fromCharCode(65 + idx) : `${idx + 1}`;
