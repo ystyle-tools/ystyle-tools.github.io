@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>会議文字起こし</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #f6f7f9; color: #1a1a1a; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .sub { color: #555; font-size: 13px; margin-bottom: 12px; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 12px 16px; margin-bottom: 12px; }
+  button { font-size: 15px; padding: 8px 16px; border-radius: 6px; border: 1px solid #bbb; background: #fff; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  #btn-start { background: #c62828; color: #fff; border-color: #c62828; font-weight: bold; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  #elapsed { font-variant-numeric: tabular-nums; font-size: 18px; font-weight: bold; }
+  #status { color: #1565c0; font-size: 13px; }
+  #ready-state { color: #555; font-size: 13px; }
+  #transcript { max-height: 50vh; overflow-y: auto; line-height: 1.7; }
+  .utt { margin: 6px 0; }
+  .utt-head { display: inline-block; min-width: 110px; color: #1565c0; font-weight: bold; font-size: 13px; }
+  #minutes { white-space: pre-wrap; line-height: 1.7; }
+  #log { background: #111; color: #9f9; font-size: 12px; height: 110px; overflow-y: auto; padding: 8px; border-radius: 6px; white-space: pre-wrap; }
+  label { font-size: 13px; color: #333; }
+  input[type=text], input[type=password] { padding: 6px 8px; border: 1px solid #bbb; border-radius: 6px; font-size: 14px; }
+  details summary { cursor: pointer; font-weight: bold; }
+  .note { font-size: 12px; color: #666; }
+</style>
+</head>
+<body>
+<h1>会議文字起こし</h1>
+<div class="sub">Zoomタブの音声を取り込み、話者分離（Aさん/Bさん…）付きで文字起こしします。音声はこのPCのブラウザ内だけで処理されます。</div>
+
+<div class="card">
+  <div class="row">
+    <button id="btn-start">● 録音開始（Zoomタブを選択）</button>
+    <button id="btn-stop" disabled>■ 停止</button>
+    <span id="elapsed">00:00</span>
+    <span id="ready-state"></span>
+  </div>
+  <div id="status"></div>
+  <p class="note">開始を押すと共有ピッカーが出ます。「Chromeタブ」→ Zoomのタブを選び、<b>「タブのオーディオも共有」をON</b>にしてください。このタブは別ウィンドウで表示したままにし、ピン留め推奨です。</p>
+  <div class="row">
+    <label>録音ファイルから文字起こし: <input type="file" id="file-input" accept="audio/*,video/*"></label>
+  </div>
+</div>
+
+<div class="card">
+  <div class="row">
+    <button id="btn-formalize" disabled>正式な言葉に整形（LLM）</button>
+    <button id="btn-minutes" disabled>議事録を作成（LLM）</button>
+    <button id="btn-export" disabled>Markdownで保存</button>
+  </div>
+  <div id="transcript"></div>
+</div>
+
+<div class="card" id="minutes-section" style="display:none">
+  <h2 style="font-size:16px;margin-top:0">議事録</h2>
+  <div id="minutes"></div>
+</div>
+
+<div class="card">
+  <details>
+    <summary>LLM設定（整形・議事録用、任意）</summary>
+    <p class="note">OpenAI互換API（OpenAI / Gemini互換エンドポイント等）のキーを入力してください。キーはこのブラウザ内（localStorage）にだけ保存されます。未設定でも文字起こし・フィラー除去・話者分離は動作します。</p>
+    <div class="row">
+      <label>ベースURL <input type="text" id="llm-base" size="34" value="https://api.openai.com/v1"></label>
+      <label>モデル <input type="text" id="llm-model" size="18" value="gpt-4o-mini"></label>
+      <label>APIキー <input type="password" id="llm-key" size="30" placeholder="sk-..."></label>
+    </div>
+  </details>
+</div>
+
+<div class="card">
+  <div id="log"></div>
+</div>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>

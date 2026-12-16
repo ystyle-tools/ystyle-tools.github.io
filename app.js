@@ -1,0 +1,403 @@
+import { removeFillers, vadSegments, assignSpeaker, speakerLabel, formatTime, buildMarkdown } from "./lib.js";
+
+const SAMPLE_RATE = 16000;
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  recording: false,
+  stream: null,
+  audioCtx: null,
+  chunks: [],            // Float32Array の配列（16kHz mono）
+  totalSamples: 0,
+  processedSamples: 0,   // ASR済み位置
+  utterances: [],        // {startSec,endSec,rawText,displayText,speakerId,speakerLabel}
+  diarSegments: [],
+  speakerOrder: new Map(),
+  asrQueue: Promise.resolve(),
+  diarTimer: null,
+  diarBusy: false,
+  startedAt: null,
+  minutes: "",
+};
+
+// ---------- ログ ----------
+function log(msg) {
+  const el = $("log");
+  el.textContent += `${new Date().toLocaleTimeString()} ${msg}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+
+// ---------- Haas ASR Worker ----------
+const haasWorker = new Worker(new URL("./vendor/local-haas.worker.js", import.meta.url), { type: "module" });
+let haasReady = false;
+let haasReqId = 0;
+const haasPending = new Map();
+haasWorker.addEventListener("message", (e) => {
+  const m = e.data;
+  if (m.type === "progress") {
+    const p = m.progress;
+    if (p?.phase === "ready") log("Haas: モデル準備完了");
+    else if (typeof p?.progress === "number") setStatus(`Haasモデル取得中… ${Math.round(p.progress * 100)}%`);
+    else if (p?.phase) setStatus(`Haas: ${p.phase}`);
+  } else if (m.type === "ready") {
+    haasReady = true;
+    log("Haas ASR 準備完了");
+    updateButtons();
+  } else if (m.type === "result") {
+    haasPending.get(m.requestId)?.resolve(m.text);
+    haasPending.delete(m.requestId);
+  } else if (m.type === "error") {
+    log(`Haasエラー: ${m.message}`);
+    haasPending.get(m.requestId)?.reject(new Error(m.message));
+    haasPending.delete(m.requestId);
+  }
+});
+
+function haasTranscribe(audio) {
+  return new Promise((resolve, reject) => {
+    const requestId = ++haasReqId;
+    haasPending.set(requestId, { resolve, reject });
+    haasWorker.postMessage({ type: "transcribe", requestId, audio }, [audio.buffer]);
+  });
+}
+
+// ---------- 話者分離 Worker ----------
+const diarWorker = new Worker(new URL("./diar-worker.js", import.meta.url), { type: "module" });
+let diarReady = false;
+let diarReqId = 0;
+const diarPending = new Map();
+diarWorker.addEventListener("message", (e) => {
+  const m = e.data;
+  if (m.type === "progress") {
+    if (typeof m.fraction === "number") setStatus(`話者分離モデル取得中（${m.file}）… ${Math.round(m.fraction * 100)}%`);
+  } else if (m.type === "ready") {
+    diarReady = true;
+    log("話者分離 準備完了");
+    updateButtons();
+  } else if (m.type === "result") {
+    diarPending.get(m.requestId)?.resolve(m);
+    diarPending.delete(m.requestId);
+  } else if (m.type === "error") {
+    log(`話者分離エラー: ${m.message}`);
+    diarPending.get(m.requestId)?.reject(new Error(m.message));
+    diarPending.delete(m.requestId);
+  }
+});
+
+function diarize(audio) {
+  return new Promise((resolve, reject) => {
+    const requestId = ++diarReqId;
+    diarPending.set(requestId, { resolve, reject });
+    diarWorker.postMessage({ type: "diarize", requestId, audio }, [audio.buffer]);
+  });
+}
+
+// ---------- 音声バッファ ----------
+function allAudio() {
+  const out = new Float32Array(state.totalSamples);
+  let off = 0;
+  for (const c of state.chunks) { out.set(c, off); off += c.length; }
+  return out;
+}
+
+// ---------- ASR処理（未処理区間をVAD分割して順次文字起こし） ----------
+async function processNewAudio(final = false) {
+  const audio = allAudio();
+  const tail = audio.subarray(state.processedSamples);
+  // 末尾の発話が続いている可能性があるため、final以外は最後の区間を保留する
+  const segs = vadSegments(tail, SAMPLE_RATE);
+  const usable = final ? segs : segs.slice(0, -1);
+  if (usable.length === 0) {
+    if (final && tail.length > SAMPLE_RATE * 0.4) {
+      // VADで拾えなかった残りをそのまま処理
+      await transcribeSegment(tail.slice(), state.processedSamples / SAMPLE_RATE,
+        (state.processedSamples + tail.length) / SAMPLE_RATE);
+      state.processedSamples = state.totalSamples;
+    }
+    return;
+  }
+  for (const seg of usable) {
+    const startSample = state.processedSamples + seg.start;
+    const endSample = state.processedSamples + seg.end;
+    const slice = audio.slice(startSample, endSample);
+    await transcribeSegment(slice, startSample / SAMPLE_RATE, endSample / SAMPLE_RATE);
+    state.processedSamples = endSample;
+  }
+  if (final) state.processedSamples = state.totalSamples;
+}
+
+async function transcribeSegment(audio, startSec, endSec) {
+  try {
+    const text = (await haasTranscribe(audio)).trim();
+    if (!text) return;
+    const u = {
+      startSec, endSec,
+      rawText: text,
+      displayText: removeFillers(text),
+      speakerId: assignSpeaker(state.diarSegments, startSec, endSec),
+      speakerLabel: "",
+    };
+    u.speakerLabel = speakerLabel(u.speakerId, state.speakerOrder);
+    state.utterances.push(u);
+    renderUtterances();
+  } catch (err) {
+    log(`文字起こし失敗（${formatTime(startSec)}）: ${err.message}`);
+  }
+}
+
+function queueAsr(final = false) {
+  state.asrQueue = state.asrQueue.then(() => processNewAudio(final)).catch((e) => log(`ASR処理エラー: ${e.message}`));
+  return state.asrQueue;
+}
+
+// ---------- 話者分離（蓄積音声全体に再実行してラベル更新） ----------
+async function runDiarization() {
+  if (state.diarBusy || state.totalSamples < SAMPLE_RATE * 5) return;
+  state.diarBusy = true;
+  try {
+    const audio = allAudio();
+    const t0 = performance.now();
+    const res = await diarize(audio);
+    state.diarSegments = res.segments;
+    // 話者ラベルの対応付けを最初から振り直す（出現順）
+    state.speakerOrder = new Map();
+    for (const u of state.utterances) {
+      u.speakerId = assignSpeaker(state.diarSegments, u.startSec, u.endSec);
+      u.speakerLabel = speakerLabel(u.speakerId, state.speakerOrder);
+    }
+    renderUtterances();
+    log(`話者分離: ${res.numSpeakers}人 / 処理${((performance.now() - t0) / 1000).toFixed(1)}秒（RTF ${res.rtf?.toFixed(2)}）`);
+  } catch (err) {
+    log(`話者分離失敗: ${err.message}`);
+  } finally {
+    state.diarBusy = false;
+  }
+}
+
+// ---------- 録音開始・停止 ----------
+async function startRecording() {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { displaySurface: "browser", frameRate: { max: 1 } },
+      audio: {
+        suppressLocalAudioPlayback: false,
+        echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+      },
+      preferCurrentTab: false,
+      selfBrowserSurface: "exclude",
+      systemAudio: "exclude",
+      monitorTypeSurfaces: "exclude",
+      surfaceSwitching: "exclude",
+    });
+  } catch (err) {
+    log(`共有がキャンセルされました: ${err.message}`);
+    return;
+  }
+  if (stream.getAudioTracks().length === 0) {
+    log("⚠ 音声トラックがありません。共有ピッカーで「タブのオーディオも共有」をONにして、Zoomのタブを選んでください。");
+    stream.getTracks().forEach((t) => t.stop());
+    return;
+  }
+  state.stream = stream;
+  state.audioCtx = new AudioContext({ sampleRate: SAMPLE_RATE });
+  const source = state.audioCtx.createMediaStreamSource(stream);
+  const workletCode = `
+    class Capture extends AudioWorkletProcessor {
+      process(inputs) {
+        const ch = inputs[0];
+        if (ch && ch.length) {
+          const n = ch[0].length;
+          const mono = new Float32Array(n);
+          for (let c = 0; c < ch.length; c++)
+            for (let i = 0; i < n; i++) mono[i] += ch[c][i] / ch.length;
+          this.port.postMessage(mono, [mono.buffer]);
+        }
+        return true;
+      }
+    }
+    registerProcessor("capture", Capture);`;
+  const url = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
+  await state.audioCtx.audioWorklet.addModule(url);
+  const node = new AudioWorkletNode(state.audioCtx, "capture");
+  let sinceAsr = 0;
+  node.port.onmessage = (e) => {
+    const chunk = e.data;
+    state.chunks.push(chunk);
+    state.totalSamples += chunk.length;
+    sinceAsr += chunk.length;
+    $("elapsed").textContent = formatTime(state.totalSamples / SAMPLE_RATE);
+    if (sinceAsr >= SAMPLE_RATE * 10) { sinceAsr = 0; queueAsr(false); }
+  };
+  source.connect(node);
+  stream.getAudioTracks()[0].addEventListener("ended", () => stopRecording());
+  state.recording = true;
+  state.startedAt = new Date();
+  state.diarTimer = setInterval(runDiarization, 60000);
+  log("録音開始（Zoomタブ音声）");
+  updateButtons();
+}
+
+async function stopRecording() {
+  if (!state.recording) return;
+  state.recording = false;
+  clearInterval(state.diarTimer);
+  state.stream?.getTracks().forEach((t) => t.stop());
+  await state.audioCtx?.close().catch(() => {});
+  log("録音停止。残りの文字起こしと最終話者分離を実行中…");
+  updateButtons();
+  await queueAsr(true);
+  await runDiarization();
+  log("処理完了。議事録生成・エクスポートができます。");
+  updateButtons();
+}
+
+// ---------- LLM（任意・ユーザーAPIキー） ----------
+function llmSettings() {
+  return {
+    baseUrl: $("llm-base").value.trim().replace(/\/$/, ""),
+    apiKey: $("llm-key").value.trim(),
+    model: $("llm-model").value.trim(),
+  };
+}
+
+async function callLlm(messages) {
+  const { baseUrl, apiKey, model } = llmSettings();
+  if (!apiKey) throw new Error("APIキーが未設定です");
+  const res = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ model, messages, temperature: 0.2 }),
+  });
+  if (!res.ok) throw new Error(`LLM APIエラー ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  const data = await res.json();
+  return data.choices[0].message.content;
+}
+
+async function formalizeAll() {
+  if (state.utterances.length === 0) return;
+  setStatus("LLMで整形中…");
+  try {
+    for (const u of state.utterances) {
+      u.displayText = (await callLlm([
+        { role: "system", content: "会議の発言を、意味を変えずに正式な書き言葉へ整形してください。フィラー（えー、あのー等）は除去し、口語表現は書き言葉に直してください。整形後の本文だけを出力してください。" },
+        { role: "user", content: u.rawText },
+      ])).trim();
+      renderUtterances();
+    }
+    log("整形完了");
+  } catch (err) {
+    log(`整形失敗: ${err.message}`);
+  } finally { setStatus(""); }
+}
+
+async function makeMinutes() {
+  if (state.utterances.length === 0) return;
+  setStatus("議事録生成中…");
+  try {
+    const transcript = state.utterances
+      .map((u) => `${u.speakerLabel}（${formatTime(u.startSec)}）: ${u.displayText}`).join("\n");
+    state.minutes = await callLlm([
+      { role: "system", content: "会議の文字起こしから議事録を作成してください。構成: ## 概要 / ## 決定事項 / ## 宿題・TODO（担当者と期限が分かれば明記）/ ## 議論の要点。文字起こしにない内容は書かないでください。" },
+      { role: "user", content: transcript },
+    ]);
+    $("minutes").textContent = state.minutes;
+    $("minutes-section").style.display = "";
+    log("議事録生成完了");
+  } catch (err) {
+    log(`議事録生成失敗: ${err.message}`);
+  } finally { setStatus(""); }
+}
+
+// ---------- 表示・エクスポート ----------
+function renderUtterances() {
+  const el = $("transcript");
+  el.innerHTML = "";
+  for (const u of state.utterances) {
+    const div = document.createElement("div");
+    div.className = "utt";
+    const head = document.createElement("span");
+    head.className = "utt-head";
+    head.textContent = `${u.speakerLabel} ${formatTime(u.startSec)}`;
+    const body = document.createElement("span");
+    body.textContent = u.displayText;
+    div.append(head, body);
+    el.appendChild(div);
+  }
+  el.scrollTop = el.scrollHeight;
+}
+
+function download(name, text, type = "text/markdown") {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function exportMarkdown() {
+  const dateStr = (state.startedAt || new Date()).toLocaleString("ja-JP");
+  const md = buildMarkdown({
+    title: `会議文字起こし ${dateStr}`,
+    dateStr,
+    utterances: state.utterances,
+    minutes: state.minutes,
+  });
+  download(`meeting-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`, md);
+}
+
+function setStatus(msg) { $("status").textContent = msg; }
+
+function updateButtons() {
+  $("btn-start").disabled = state.recording;
+  $("btn-stop").disabled = !state.recording;
+  const has = state.utterances.length > 0;
+  $("btn-formalize").disabled = !has;
+  $("btn-minutes").disabled = !has;
+  $("btn-export").disabled = !has;
+  $("ready-state").textContent =
+    `ASR: ${haasReady ? "準備完了" : "モデル取得中…"} / 話者分離: ${diarReady ? "準備完了" : "モデル取得中…"}`;
+}
+
+// ---------- ファイル文字起こし（テスト・録音ファイル用） ----------
+async function handleFile(file) {
+  log(`ファイル読み込み: ${file.name}`);
+  const buf = await file.arrayBuffer();
+  const ctx = new OfflineAudioContext(1, 1, SAMPLE_RATE);
+  const decoded = await ctx.decodeAudioData(buf);
+  const audio = decoded.getChannelData(0).slice();
+  state.chunks = [audio];
+  state.totalSamples = audio.length;
+  state.processedSamples = 0;
+  state.utterances = [];
+  state.diarSegments = [];
+  state.speakerOrder = new Map();
+  state.startedAt = new Date();
+  $("elapsed").textContent = formatTime(audio.length / SAMPLE_RATE);
+  await queueAsr(true);
+  await runDiarization();
+  log("ファイル処理完了");
+  updateButtons();
+}
+
+// ---------- 初期化 ----------
+$("btn-start").addEventListener("click", startRecording);
+$("btn-stop").addEventListener("click", stopRecording);
+$("btn-formalize").addEventListener("click", formalizeAll);
+$("btn-minutes").addEventListener("click", makeMinutes);
+$("btn-export").addEventListener("click", exportMarkdown);
+$("file-input").addEventListener("change", (e) => {
+  if (e.target.files[0]) handleFile(e.target.files[0]);
+});
+
+// LLM設定の保存・復元（APIキーはこのブラウザのlocalStorageのみ）
+for (const id of ["llm-base", "llm-key", "llm-model"]) {
+  const saved = localStorage.getItem(`transcription-app:${id}`);
+  if (saved) $(id).value = saved;
+  $(id).addEventListener("change", () => localStorage.setItem(`transcription-app:${id}`, $(id).value));
+}
+
+log("モデルを読み込んでいます（初回は合計約200MBのダウンロードがあります）");
+haasWorker.postMessage({ type: "load", device: "auto" });
+diarWorker.postMessage({ type: "load" });
+updateButtons();

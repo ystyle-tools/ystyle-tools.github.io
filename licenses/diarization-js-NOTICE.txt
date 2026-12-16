@@ -1,0 +1,33 @@
+diarization-js
+Copyright 2026 Brieuc Lambert
+
+Licensed under the Apache License, Version 2.0 (the "License");
+see the LICENSE file in this directory.
+
+================================================================================
+Third-party model weights (NOT bundled with this npm package)
+================================================================================
+
+This package is a runtime that loads ONNX-exported model weights and PLDA
+parameters at execution time. The default artifacts are mirrored at
+https://huggingface.co/briox/diarization-js-community-1 and originate from
+the upstream pyannote.audio project. Their licenses apply to the weights and
+to any redistribution thereof; they are independent of the Apache 2.0 license
+that covers the source code in this package.
+
+1. pyannote/segmentation-3.0
+   Source: https://huggingface.co/pyannote/segmentation-3.0
+   License: MIT
+   Used as: speaker segmentation backbone (powerset multi-label)
+
+2. pyannote/wespeaker-voxceleb-resnet34-LM (ONNX wrapper)
+   Source: https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM
+   License: CC-BY-4.0
+   Used as: speaker embedding extractor (ResNet34)
+   Underlying weights: WeSpeaker (Apache 2.0), Wang et al.
+
+3. PLDA parameters (plda-params-vbx.json)
+   Derived from pyannote.audio's VBx implementation, originally based on
+   BUT/Brno's VBx system and the DIHARD III baseline.
+   Source: https://github.com/pyannote/pyannote-audio
+   License: MIT
