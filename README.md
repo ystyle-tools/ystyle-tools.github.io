@@ -43,7 +43,7 @@ Zoom会議の音声をブラウザ内で文字起こしし、話者分離（Aさ
 「正式な言葉への整形」と「議事録作成」はOpenAI互換APIを使います。画面下部の「LLM設定」にベースURL・モデル名・APIキーを入力してください（キーはそのブラウザのlocalStorageにだけ保存されます）。
 
 - OpenAI: `https://api.openai.com/v1` / `gpt-4o-mini` 等
-- Gemini（OpenAI互換）: `https://generativelanguage.googleapis.com/v1beta/openai` / `gemini-2.0-flash` 等
+- Gemini（OpenAI互換、既定・推奨）: `https://generativelanguage.googleapis.com/v1beta/openai` / `gemini-3.8-flash`（2026-12-16確認。旧 `gemini-2.0-flash` は提供終了で404になる。整形は発言ごとにAPIを呼ぶため、無料枠の回数を重視する場合は `gemini-3.5-flash-lite` も可）
 
 未設定でも、文字起こし・フィラー除去（ルールベース）・話者分離・エクスポートは動作します。
 

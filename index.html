@@ -62,11 +62,11 @@
 <div class="card">
   <details>
     <summary>LLM設定（整形・議事録用、任意）</summary>
-    <p class="note">OpenAI互換API（OpenAI / Gemini互換エンドポイント等）のキーを入力してください。キーはこのブラウザ内（localStorage）にだけ保存されます。未設定でも文字起こし・フィラー除去・話者分離は動作します。</p>
+    <p class="note">OpenAI互換APIのキーを入力してください。既定はGemini（無料枠あり、Google AI Studioでキー発行）です。OpenAIを使う場合はベースURLを https://api.openai.com/v1 、モデルを gpt-4o-mini 等に変更してください。キーはこのブラウザ内（localStorage）にだけ保存されます。未設定でも文字起こし・フィラー除去・話者分離は動作します。</p>
     <div class="row">
-      <label>ベースURL <input type="text" id="llm-base" size="34" value="https://api.openai.com/v1"></label>
-      <label>モデル <input type="text" id="llm-model" size="18" value="gpt-4o-mini"></label>
-      <label>APIキー <input type="password" id="llm-key" size="30" placeholder="sk-..."></label>
+      <label>ベースURL <input type="text" id="llm-base" size="34" value="https://generativelanguage.googleapis.com/v1beta/openai"></label>
+      <label>モデル <input type="text" id="llm-model" size="18" value="gemini-3.8-flash"></label>
+      <label>APIキー <input type="password" id="llm-key" size="30" placeholder="APIキー"></label>
     </div>
   </details>
 </div>
