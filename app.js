@@ -143,7 +143,7 @@ async function processNewAudio(final = false) {
   if (final) state.processedSamples = state.totalSamples;
 }
 
-async function transcribeSegment(audio, startSec, endSec) {
+async function transcribeSegment(audio, startSec, endSec, depth = 0) {
   try {
     // 音量正規化: 小さい音声（YouTube/Zoomのタブ音声等）はピーク0.9まで持ち上げる
     let peak = 0;
@@ -158,6 +158,15 @@ async function transcribeSegment(audio, startSec, endSec) {
     const ms = Math.round(performance.now() - t0);
     const lenSec = (endSec - startSec).toFixed(1);
     if (!text) {
+      // 空振りしたら区間を半分に割って再試行（長区間ほど空振りしやすい）
+      if (depth < 2 && endSec - startSec > 3) {
+        log(`ASR空振り ${formatTime(startSec)} 区間${lenSec}秒 → 半分に割って再試行`);
+        const mid = Math.floor(audio.length / 2);
+        const midSec = startSec + (endSec - startSec) / 2;
+        await transcribeSegment(audio.slice(0, mid), startSec, midSec, depth + 1);
+        await transcribeSegment(audio.slice(mid), midSec, endSec, depth + 1);
+        return;
+      }
       log(`ASR空振り ${formatTime(startSec)} 区間${lenSec}秒 処理${ms}ms（この区間は字幕なし）`);
       return;
     }
