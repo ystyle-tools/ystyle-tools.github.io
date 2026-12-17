@@ -176,10 +176,9 @@ async function transcribeSegment(audio, startSec, endSec, depth = 0) {
       startSec, endSec,
       rawText: text,
       displayText: removeFillers(text),
-      speakerId: provisionalSpeaker(state.diarSegments, startSec, endSec),
+      speakerId: null,
       speakerLabel: "",
     };
-    u.speakerLabel = speakerLabel(u.speakerId, state.speakerOrder);
     state.utterances.push(u);
     renderUtterances();
   } catch (err) {
@@ -317,14 +316,7 @@ async function startRecording() {
   stream.getAudioTracks()[0].addEventListener("ended", () => { if (state.recording) $("btn-stop").click(); });
   state.recording = true;
   state.startedAt = new Date();
-  // 初回は30秒時点で実行して早めにA/Bを分け、以降は60秒ごと
-  const scheduleDiar = (delay) => {
-    state.diarTimer = setTimeout(async () => {
-      await runDiarization();
-      if (state.recording) scheduleDiar(60000);
-    }, delay);
-  };
-  scheduleDiar(30000);
+  // 話者分離は停止後の最終実行のみ（会議中は文字起こしにCPUを集中させる）
   state.forceStop = false;
   log("録音開始（共有音声）");
   updateButtons();
@@ -456,7 +448,7 @@ function renderUtterances() {
     div.className = "utt";
     const head = document.createElement("span");
     head.className = "utt-head";
-    head.textContent = u.speakerLabel;
+    head.textContent = u.speakerLabel ? u.speakerLabel + " " : "";
     const body = document.createElement("span");
     body.textContent = u.displayText;
     div.append(head, body);
