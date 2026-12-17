@@ -397,14 +397,33 @@ async function formalizeAll() {
   if (state.utterances.length === 0) return;
   setStatus("LLMで整形中…");
   try {
+    // 無料枠を守るため、発言ごとではなくまとめて送る（約8000字ごとに1リクエスト）。
+    const chunks = [];
+    let cur = [], curLen = 0;
     for (const u of state.utterances) {
-      u.displayText = (await callLlm([
-        { role: "system", content: "会議の発言を、意味を変えずに正式な書き言葉へ整形してください。フィラー（えー、あのー等）は除去し、口語表現は書き言葉に直してください。整形後の本文だけを出力してください。" },
-        { role: "user", content: u.rawText },
-      ])).trim();
+      if (cur.length && curLen + u.rawText.length > 8000) { chunks.push(cur); cur = []; curLen = 0; }
+      cur.push(u); curLen += u.rawText.length;
+    }
+    if (cur.length) chunks.push(cur);
+    let done = 0;
+    for (const chunk of chunks) {
+      const numbered = chunk.map((u, i) => `${i + 1}. ${u.rawText}`).join("\n");
+      const reply = await callLlm([
+        { role: "system", content: "会議の発言を、意味を変えずに正式な書き言葉へ整形してください。フィラー（えー、あのー等）は除去し、口語表現は書き言葉に直してください。入力と同じ件数・同じ順序で、整形後の本文だけをJSON配列（文字列の配列）で出力してください。説明やコードフェンスは付けないでください。" },
+        { role: "user", content: numbered },
+      ]);
+      let arr = null;
+      try { arr = JSON.parse(reply.trim().replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { /* 件数不一致時は原文のまま */ }
+      if (Array.isArray(arr) && arr.length === chunk.length) {
+        chunk.forEach((u, i) => { if (typeof arr[i] === "string" && arr[i].trim()) u.displayText = arr[i].trim(); });
+      } else {
+        log(`整形の応答件数が合わないため、この${chunk.length}件は原文のままにしました`);
+      }
+      done += chunk.length;
+      setStatus(`LLMで整形中… ${done}/${state.utterances.length}件`);
       renderUtterances();
     }
-    log("整形完了");
+    log(`整形完了（${chunks.length}リクエスト）`);
   } catch (err) {
     log(`整形失敗: ${err.message}`);
   } finally { setStatus(""); }
