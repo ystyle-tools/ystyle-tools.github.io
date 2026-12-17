@@ -27,8 +27,8 @@ export function removeFillers(text) {
 export function vadSegments(samples, sampleRate = 16000, opts = {}) {
   const frameSec = opts.frameSec ?? 0.03;
   const frame = Math.floor(sampleRate * frameSec);
-  const minSilenceFrames = Math.ceil((opts.minSilenceSec ?? 0.5) / frameSec);
-  const maxChunkSamples = Math.floor(sampleRate * (opts.maxChunkSec ?? 8));
+  const minSilenceFrames = Math.ceil((opts.minSilenceSec ?? 0.8) / frameSec);
+  const maxChunkSamples = Math.floor(sampleRate * (opts.maxChunkSec ?? 15));
   const minChunkSamples = Math.floor(sampleRate * (opts.minChunkSec ?? 0.4));
   const padSamples = Math.floor(sampleRate * (opts.padSec ?? 0.2));
 
