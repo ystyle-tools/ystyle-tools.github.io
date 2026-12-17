@@ -248,8 +248,8 @@ async function startRecording() {
       },
       preferCurrentTab: false,
       selfBrowserSurface: "exclude",
-      systemAudio: "exclude",
-      monitorTypeSurfaces: "exclude",
+      systemAudio: "include",
+      monitorTypeSurfaces: "include",
       surfaceSwitching: "exclude",
     });
   } catch (err) {
@@ -257,7 +257,7 @@ async function startRecording() {
     return;
   }
   if (stream.getAudioTracks().length === 0) {
-    log("⚠ 音声トラックがありません。共有ピッカーで「タブのオーディオも共有」をONにして、Zoomのタブを選んでください。");
+    log("⚠ 音声トラックがありません。Zoomタブなら「タブのオーディオも共有」、Zoomアプリなら「画面全体」＋「システム音声を共有」をONにして選び直してください。");
     stream.getTracks().forEach((t) => t.stop());
     return;
   }
@@ -315,7 +315,7 @@ async function startRecording() {
     }, delay);
   };
   scheduleDiar(30000);
-  log("録音開始（Zoomタブ音声）");
+  log("録音開始（共有音声）");
   updateButtons();
 }
 

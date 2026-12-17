@@ -35,18 +35,18 @@
 </head>
 <body>
 <h1>会議文字起こし</h1>
-<div class="sub">Zoomタブの音声を取り込み、話者分離（Aさん/Bさん…）付きで文字起こしします。音声はこのPCのブラウザ内だけで処理されます。</div>
+<div class="sub">Zoom（タブ／アプリ）の音声を取り込み、話者分離（Aさん/Bさん…）付きで文字起こしします。音声はこのPCのブラウザ内だけで処理されます。</div>
 
 <div class="card">
   <div class="row">
-    <button id="btn-start">● 録音開始（Zoomタブを選択）</button>
+    <button id="btn-start">● 録音開始（Zoomを選択）</button>
     <button id="btn-stop" disabled>■ 停止</button>
     <span id="elapsed">00:00</span>
     <span id="ready-state"></span>
   </div>
   <div class="warn">⚠ パソコンの音声は🔈×（音量0）にせず、1目盛り以上にしてください。0だと字幕が止まります（音を出したくない場合は出力先を音の出ない機器へ切り替え）。</div>
   <div id="status"></div>
-  <p class="note">開始を押すと共有ピッカーが出ます。「Chromeタブ」→ Zoomのタブを選び、<b>「タブのオーディオも共有」をON</b>にしてください。このタブは別ウィンドウで表示したままにし、ピン留め推奨です。</p>
+  <p class="note">開始を押すと共有ピッカーが出ます。ZoomをChromeで開いている場合は「Chromeタブ」→ Zoomのタブを選び<b>「タブのオーディオも共有」をON</b>、Zoomアプリの場合は「画面全体」を選び<b>「システム音声を共有」をON</b>にしてください（Windows）。このタブは別ウィンドウで表示したままにし、ピン留め推奨です。</p>
   <div class="row">
     <label>録音ファイルから文字起こし: <input type="file" id="file-input" accept="audio/*,video/*"></label>
   </div>
