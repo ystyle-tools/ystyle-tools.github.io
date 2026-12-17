@@ -134,6 +134,7 @@ async function processNewAudio(final = false) {
   // 音声を大量に飛ばしてしまうため、baseを固定する。
   const base = state.processedSamples;
   for (const seg of usable) {
+    if (state.forceStop) { log("強制停止: 残りの文字起こしを打ち切りました"); return; }
     const startSample = base + seg.start;
     const endSample = base + seg.end;
     const slice = audio.slice(startSample, endSample);
@@ -324,6 +325,7 @@ async function startRecording() {
     }, delay);
   };
   scheduleDiar(30000);
+  state.forceStop = false;
   log("録音開始（共有音声）");
   updateButtons();
 }
@@ -494,6 +496,16 @@ async function handleFile(file) {
 // ---------- 初期化 ----------
 $("btn-start").addEventListener("click", () => withBusy("btn-start", "共有ピッカー表示中…", startRecording));
 $("btn-stop").addEventListener("click", () => withBusy("btn-stop", "処理中…", stopRecording));
+$("btn-force-stop").addEventListener("click", async () => {
+  state.forceStop = true;
+  state.recording = false;
+  clearTimeout(state.diarTimer);
+  clearInterval(state.asrTimer);
+  state.stream?.getTracks().forEach((t) => t.stop());
+  await state.audioCtx?.close().catch(() => {});
+  log("強制停止しました（処理中の1区間だけ終わってから止まります）。字幕はそのまま残ります。");
+  updateButtons();
+});
 $("btn-formalize").addEventListener("click", () => withBusy("btn-formalize", "整形中…", formalizeAll));
 $("btn-minutes").addEventListener("click", () => withBusy("btn-minutes", "生成中…", makeMinutes));
 $("btn-export").addEventListener("click", () => withBusy("btn-export", "保存中…", async () => {
