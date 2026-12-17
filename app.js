@@ -344,6 +344,33 @@ async function stopRecording() {
   updateButtons();
 }
 
+
+// ---------- 簡易議事録（API不要・キーワード抽出） ----------
+function makeSimpleMinutes() {
+  const cats = [
+    ["決定事項", /決定|決まり|決め|確定|承認|採用|合意|でいき|にします|にしましょう/],
+    ["宿題・TODO", /宿題|TODO|次回まで|までに|お願い|確認して|送って|提出|対応して|やってお|準備して/],
+    ["議論の要点", /重要|ポイント|課題|問題|提案|検討|必要|べき|と思います|考え/],
+  ];
+  const buckets = cats.map(() => []);
+  for (const u of state.utterances) {
+    const t = (u.displayText || u.rawText || "").trim();
+    if (t.length < 8) continue;
+    for (let i = 0; i < cats.length; i++) {
+      if (cats[i][1].test(t)) { buckets[i].push(`- [${formatTime(u.startSec)}] ${u.speakerLabel}: ${t}`); break; }
+    }
+  }
+  const speakers = [...new Set(state.utterances.map((u) => u.speakerLabel))].join("、");
+  let out = `## 概要\n発言者: ${speakers || "-"} / 発言数: ${state.utterances.length}件（キーワード抽出による簡易議事録）\n`;
+  cats.forEach(([name], i) => {
+    out += `\n## ${name}\n` + (buckets[i].length ? buckets[i].join("\n") : "（該当する発言は抽出されませんでした）") + "\n";
+  });
+  state.minutes = out;
+  $("minutes").textContent = out;
+  $("minutes-section").style.display = "";
+  log("簡易議事録を作成しました（API不要）");
+}
+
 // ---------- LLM（任意・ユーザーAPIキー） ----------
 function llmSettings() {
   return {
@@ -466,6 +493,7 @@ function updateButtons() {
   const has = state.utterances.length > 0;
   $("btn-formalize").disabled = busy("btn-formalize") || !has;
   $("btn-minutes").disabled = busy("btn-minutes") || !has;
+  $("btn-minutes-simple").disabled = !has;
   $("btn-export").disabled = busy("btn-export") || !has;
   $("ready-state").textContent =
     `ASR: ${haasReady ? "準備完了" : "モデル取得中…"} / 話者分離: ${diarReady ? "準備完了" : "モデル取得中…"}`;
@@ -508,6 +536,7 @@ $("btn-force-stop").addEventListener("click", async () => {
 });
 $("btn-formalize").addEventListener("click", () => withBusy("btn-formalize", "整形中…", formalizeAll));
 $("btn-minutes").addEventListener("click", () => withBusy("btn-minutes", "生成中…", makeMinutes));
+$("btn-minutes-simple").addEventListener("click", makeSimpleMinutes);
 $("btn-export").addEventListener("click", () => withBusy("btn-export", "保存中…", async () => {
   exportMarkdown();
   await new Promise((r) => setTimeout(r, 600));
