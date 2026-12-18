@@ -24,6 +24,9 @@ const state = {
   diarPromise: null,
   startedAt: null,
   minutes: "",
+  maxPeak: 0,          // 録音開始からの最大入力レベル（無音検知用）
+  silentWarned: false,
+  captureNode: null,
 };
 
 // ---------- ログ ----------
@@ -111,10 +114,26 @@ function allAudio() {
   return out;
 }
 
+// 未処理分だけを結合して返す。allAudio()は録音全体をコピーするため、
+// 録音中の周期処理で使うと長時間会議ほど重くなる（1時間で約230MBコピー/回）。
+function tailAudio(fromSample) {
+  const out = new Float32Array(Math.max(0, state.totalSamples - fromSample));
+  let chunkStart = 0, written = 0;
+  for (const c of state.chunks) {
+    const chunkEnd = chunkStart + c.length;
+    if (chunkEnd > fromSample) {
+      const skip = Math.max(0, fromSample - chunkStart);
+      out.set(c.subarray(skip), written);
+      written += c.length - skip;
+    }
+    chunkStart = chunkEnd;
+  }
+  return out;
+}
+
 // ---------- ASR処理（未処理区間をVAD分割して順次文字起こし） ----------
 async function processNewAudio(final = false) {
-  const audio = allAudio();
-  const tail = audio.subarray(state.processedSamples);
+  const tail = tailAudio(state.processedSamples);
   // 末尾の発話が続いている可能性があるため、final以外は最後の区間を保留する
   const segs = vadSegments(tail, SAMPLE_RATE);
   // 確定した区間（無音で閉じた／強制分割）だけ処理し、発話中の末尾区間は保留。
@@ -137,7 +156,7 @@ async function processNewAudio(final = false) {
     if (state.forceStop) { log("強制停止: 残りの文字起こしを打ち切りました"); return; }
     const startSample = base + seg.start;
     const endSample = base + seg.end;
-    const slice = audio.slice(startSample, endSample);
+    const slice = tail.slice(seg.start, seg.end);
     await transcribeSegment(slice, startSample / SAMPLE_RATE, endSample / SAMPLE_RATE);
     state.processedSamples = endSample;
   }
@@ -271,18 +290,40 @@ async function startRecording() {
     return;
   }
   state.stream = stream;
+  state.maxPeak = 0;
+  state.silentWarned = false;
+  const aTrack = stream.getAudioTracks()[0];
+  const vTrack = stream.getVideoTracks()[0];
+  log(`共有開始: 画面=${vTrack?.getSettings?.().displaySurface ?? "?"} / 音声トラック=${aTrack.label || "(名称なし)"}`);
   state.audioCtx = new AudioContext({ sampleRate: SAMPLE_RATE });
+  await state.audioCtx.resume().catch(() => {});
+  if (state.audioCtx.state !== "running") log(`⚠ AudioContextが${state.audioCtx.state}です。音が入らない場合はページを再読み込みしてください。`);
   const source = state.audioCtx.createMediaStreamSource(stream);
   const workletCode = `
     class Capture extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.buf = new Float32Array(2048);
+        this.filled = 0;
+        this.port.onmessage = () => this.flush();
+      }
+      flush() {
+        if (this.filled > 0) {
+          const out = this.buf.slice(0, this.filled);
+          this.port.postMessage(out, [out.buffer]);
+          this.filled = 0;
+        }
+      }
       process(inputs) {
         const ch = inputs[0];
         if (ch && ch.length) {
           const n = ch[0].length;
-          const mono = new Float32Array(n);
-          for (let c = 0; c < ch.length; c++)
-            for (let i = 0; i < n; i++) mono[i] += ch[c][i] / ch.length;
-          this.port.postMessage(mono, [mono.buffer]);
+          for (let i = 0; i < n; i++) {
+            let v = 0;
+            for (let c = 0; c < ch.length; c++) v += ch[c][i] / ch.length;
+            this.buf[this.filled++] = v;
+            if (this.filled >= this.buf.length) this.flush();
+          }
         }
         return true;
       }
@@ -291,6 +332,7 @@ async function startRecording() {
   const url = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
   await state.audioCtx.audioWorklet.addModule(url);
   const node = new AudioWorkletNode(state.audioCtx, "capture");
+  state.captureNode = node;
   let sinceAsr = 0;
   const ctxRate = state.audioCtx.sampleRate;
   if (ctxRate !== SAMPLE_RATE) log(`AudioContextは${ctxRate}Hzで動作中。16kHzへリサンプルします`);
@@ -308,6 +350,19 @@ async function startRecording() {
     }
     state.chunks.push(chunk);
     state.totalSamples += chunk.length;
+    let peak = 0;
+    for (let i = 0; i < chunk.length; i++) { const a = Math.abs(chunk[i]); if (a > peak) peak = a; }
+    if (peak > state.maxPeak) state.maxPeak = peak;
+    const meter = $("level-bar");
+    if (meter) {
+      const pct = peak > 0 ? Math.max(0, Math.min(100, (20 * Math.log10(peak) + 60) / 60 * 100)) : 0;
+      meter.style.width = `${pct.toFixed(0)}%`;
+      meter.style.background = peak < 0.0008 ? "#ccc" : "#4caf50";
+    }
+    if (!state.silentWarned && state.totalSamples > SAMPLE_RATE * 10 && state.maxPeak < 0.0008) {
+      state.silentWarned = true;
+      log("⚠ 開始10秒間、音がまったく入っていません。①共有ピッカーで「システム音声を共有」（タブなら「タブのオーディオも共有」）がONか ②Zoomのスピーカー出力先がWindowsの既定の出力と同じか ③PC音量が0でないか を確認して、選び直してください。");
+    }
     sinceAsr += chunk.length;
     $("elapsed").textContent = formatTime(state.totalSamples / SAMPLE_RATE);
     if (sinceAsr >= SAMPLE_RATE * 5) { sinceAsr = 0; queueAsr(false); }
@@ -326,6 +381,8 @@ async function stopRecording() {
   if (!state.recording) return;
   state.recording = false;
   clearTimeout(state.diarTimer);
+  state.captureNode?.port.postMessage("flush");
+  await new Promise((r) => setTimeout(r, 80));
   state.stream?.getTracks().forEach((t) => t.stop());
   await state.audioCtx?.close().catch(() => {});
   log("録音停止。残りの文字起こしと最終話者分離を実行中…");
