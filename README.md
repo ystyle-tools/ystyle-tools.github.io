@@ -53,7 +53,7 @@ Zoom会議の音声をブラウザ内で文字起こしし、話者分離（Aさ
 | 部品 | 実装 |
 |---|---|
 | 音声取得 | `getDisplayMedia`（Zoomタブ＋タブオーディオ）→ AudioWorkletで16kHzモノラル化 |
-| 文字起こし | Haas-ja-v1.0-Ternary を @aituber-onair/transcription の Local Haas Worker（ONNX Runtime Web、WebGPU優先/WASM）で実行。発話区間（VAD）ごとに投入 |
+| 文字起こし | Haas-ja-v1.5三値版（verbatimモード固定）を @aituber-onair/transcription 0.0.5 由来の Local Haas Worker を改造して実行（ONNX Runtime Web、WebGPU優先/WASM）。発話区間（VAD）ごとに投入 |
 | 話者分離 | diarization-js（pyannote speaker-diarization-community-1 のONNX移植、segmentation＋WeSpeaker埋め込み＋VBxクラスタリング）。蓄積音声全体に1分ごと＋終了時に再実行し、ラベルを更新 |
 | フィラー除去 | ルールベース（ええと/えー/あのー等）。LLM整形時はそちらでも除去 |
 | 整形・議事録 | ユーザーのOpenAI互換APIキーでLLM呼び出し（任意） |
@@ -64,18 +64,18 @@ Zoom会議の音声をブラウザ内で文字起こしし、話者分離（Aさ
 - **同時発話・短い相づち**は話者を誤ることがあります。声が似た人同士も混ざる場合があります
 - **処理速度**: WebGPUが使えないPCではWASM実行になり、話者分離が実時間より遅くなる場合があります（その場合ラベル更新が遅れます。文字起こし自体は継続します）
 - **長時間会議**: 音声をメモリに蓄積するため、数時間級ではメモリ使用量が増えます（16kHzモノラルで1時間約115MB）
-- Haas-ja-v1.0-Ternary は2026-12-15公開の新しいモデル、@aituber-onair/transcription はalpha、diarization-js もalphaです。実会議での精度は未検証のため、まずサンプル音声と短い会議で試してください
+- Haas-ja-v1.5三値版は2026-12-18公開の新しいモデル（文字誤り率4.97%）、@aituber-onair/transcription はalpha、diarization-js もalphaです。実会議での精度は未検証のため、まずサンプル音声と短い会議で試してください
 - Zoomタブ音声に含まれるのは会議参加者全員の声です（自分の声はiPad経由で会議に入ったものが含まれます）
 
 ## ライセンス
 
 | 部品 | ライセンス |
 |---|---|
-| Haas-ja-v1.0-Ternary（モデル） | Apache-2.0（StudioYebisu、元モデル third-intelligence/Haas-ja-v1.0） |
+| Haas-ja-v1.5-Ternary（モデル） | Apache-2.0（StudioYebisu、元モデル third-intelligence/Haas-ja-v1.5） |
 | @aituber-onair/transcription（Local Haas Worker同梱） | MIT（`licenses/` に同梱） |
 | diarization-js | Apache-2.0（`licenses/` に同梱） |
 | pyannote segmentation-3.0（モデル） | MIT |
 | WeSpeaker ResNet34 埋め込み（モデル） | CC-BY-4.0（帰属: WeSpeaker / pyannote） |
 | ONNX Runtime Web | MIT |
 
-モデルファイルは初回起動時にHugging Faceから取得します（Haas: StudioYebisu-ship-it/Haas-ja-v1.0-Ternary、話者分離: briox/diarization-js-community-1）。
+モデルファイルは初回起動時にHugging Faceから取得します（Haas: StudioYebisu-ship-it/Haas-ja-v1.5-Ternary-4bit、話者分離: briox/diarization-js-community-1）。
